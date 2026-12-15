@@ -367,24 +367,27 @@ public class ContextIndexSearcher extends IndexSearcher implements Releasable {
         // catch early terminated exception and rethrow?
         Bits liveDocs = ctx.reader().getLiveDocs();
         BitSet liveDocsBitSet = getSparseBitSetOrNull(liveDocs);
+        // Scorer creation is inside the try as well: a weight that searches eagerly when its scorer is built, such as a
+        // vector query running an exact search over cancellable vector values, reports a timeout from there, and it has to
+        // be recorded as a timed out search rather than escape as a failed shard.
         if (liveDocsBitSet == null) {
-            BulkScorer bulkScorer = weight.bulkScorer(ctx);
-            if (bulkScorer != null) {
-                try {
+            try {
+                BulkScorer bulkScorer = weight.bulkScorer(ctx);
+                if (bulkScorer != null) {
                     bulkScorer.score(leafCollector, liveDocs, minDocId, maxDocId);
-                } catch (CollectionTerminatedException e) {
-                    // collection was terminated prematurely
-                    // continue with the following leaf
-                } catch (QueryPhase.TimeExceededException e) {
-                    searchContext.setSearchTimedOut(true);
-                    return;
                 }
+            } catch (CollectionTerminatedException e) {
+                // collection was terminated prematurely
+                // continue with the following leaf
+            } catch (QueryPhase.TimeExceededException e) {
+                searchContext.setSearchTimedOut(true);
+                return;
             }
         } else {
             // if the role query result set is sparse then we should use the SparseFixedBitSet for advancing:
-            Scorer scorer = weight.scorer(ctx);
-            if (scorer != null) {
-                try {
+            try {
+                Scorer scorer = weight.scorer(ctx);
+                if (scorer != null) {
                     intersectScorerAndBitSet(
                         scorer,
                         liveDocsBitSet,
@@ -393,13 +396,13 @@ public class ContextIndexSearcher extends IndexSearcher implements Releasable {
                         maxDocId,
                         this.cancellable.isEnabled() ? cancellable::checkCancelled : () -> {}
                     );
-                } catch (CollectionTerminatedException e) {
-                    // collection was terminated prematurely
-                    // continue with the following leaf
-                } catch (QueryPhase.TimeExceededException e) {
-                    searchContext.setSearchTimedOut(true);
-                    return;
                 }
+            } catch (CollectionTerminatedException e) {
+                // collection was terminated prematurely
+                // continue with the following leaf
+            } catch (QueryPhase.TimeExceededException e) {
+                searchContext.setSearchTimedOut(true);
+                return;
             }
         }
 
