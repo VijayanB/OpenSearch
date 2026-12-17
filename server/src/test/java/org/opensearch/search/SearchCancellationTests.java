@@ -45,6 +45,8 @@ import org.apache.lucene.index.TermsEnum;
 import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.MatchAllDocsQuery;
+import org.apache.lucene.search.TopScoreDocCollector;
+import org.apache.lucene.search.TopScoreDocCollectorManager;
 import org.apache.lucene.search.TotalHitCountCollector;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.tests.index.RandomIndexWriter;
@@ -58,6 +60,7 @@ import org.opensearch.index.shard.IndexShard;
 import org.opensearch.index.shard.SearchOperationListener;
 import org.opensearch.search.internal.ContextIndexSearcher;
 import org.opensearch.search.internal.SearchContext;
+import org.opensearch.search.query.QueryPhase;
 import org.opensearch.test.OpenSearchTestCase;
 import org.junit.AfterClass;
 import org.junit.Before;
@@ -65,9 +68,12 @@ import org.junit.BeforeClass;
 
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.hamcrest.Matchers.equalTo;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class SearchCancellationTests extends OpenSearchTestCase {
@@ -168,6 +174,36 @@ public class SearchCancellationTests extends OpenSearchTestCase {
         TotalHitCountCollector collector2 = new TotalHitCountCollector();
         searcher.search(new MatchAllDocsQuery(), collector2);
         assertThat(collector2.getTotalHits(), equalTo(reader.numDocs()));
+    }
+
+    public void testTimeoutKeepsMatchesCollectedBeforeTheCheck() throws IOException {
+        // the first check is the one at the start of the leaf, the second one runs after the first window
+        AtomicInteger checks = new AtomicInteger();
+        Runnable timeout = () -> {
+            if (checks.incrementAndGet() > 1) {
+                throw new QueryPhase.TimeExceededException();
+            }
+        };
+        IndexShard indexShard = mock(IndexShard.class);
+        when(searchContext.indexShard()).thenReturn(indexShard);
+        when(indexShard.getSearchOperationListener()).thenReturn(new SearchOperationListener() {
+        });
+        ContextIndexSearcher searcher = new ContextIndexSearcher(
+            reader,
+            IndexSearcher.getDefaultSimilarity(),
+            IndexSearcher.getDefaultQueryCache(),
+            IndexSearcher.getDefaultQueryCachingPolicy(),
+            true,
+            null,
+            searchContext
+        );
+        searcher.addQueryCancellation(timeout);
+
+        TopScoreDocCollector collector = new TopScoreDocCollectorManager(reader.maxDoc(), Integer.MAX_VALUE).newCollector();
+        searcher.search(new MatchAllDocsQuery(), collector);
+
+        verify(searchContext, atLeastOnce()).setSearchTimedOut(true);
+        assertEquals(reader.leaves().get(0).reader().numDocs(), collector.topDocs().scoreDocs.length);
     }
 
     public void testExitableDirectoryReader() throws IOException {

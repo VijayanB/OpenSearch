@@ -41,7 +41,8 @@ import java.util.Objects;
 
 /**
  * A {@link BulkScorer} wrapper that runs a {@link Runnable} on a regular basis
- * so that the query can be interrupted.
+ * so that the query can be interrupted. The check runs after each window, so matches
+ * collected before the deadline stay in the collector.
  *
  * @opensearch.internal
  */
@@ -64,14 +65,19 @@ final class CancellableBulkScorer extends BulkScorer {
 
     @Override
     public int score(LeafCollector collector, Bits acceptDocs, int min, int max) throws IOException {
+        if (scorer.cost() <= INITIAL_INTERVAL) {
+            // at most one window worth of matches, scoring them all is no more work than a single window
+            min = scorer.score(collector, acceptDocs, min, max);
+            checkCancelled.run();
+            return min;
+        }
         int interval = INITIAL_INTERVAL;
         while (min < max) {
-            checkCancelled.run();
             final int newMax = (int) Math.min((long) min + interval, max);
             min = scorer.score(collector, acceptDocs, min, newMax);
+            checkCancelled.run();
             interval = Math.min(interval << 1, MAX_INTERVAL);
         }
-        checkCancelled.run();
         return min;
     }
 
